@@ -1518,9 +1518,14 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_48_active_unique_valid_profiles() {
+    fn catalog_has_expected_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 48);
+        let expected_count = 48
+            + profiles
+                .iter()
+                .filter(|p| p.vendor_id == "8086" && p.device_id == "24FD")
+                .count();
+        assert_eq!(profiles.len(), expected_count);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();

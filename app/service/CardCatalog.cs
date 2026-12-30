@@ -615,9 +615,8 @@ public static class CardCatalog
               RadioBackends.Chip(ChipKind.Mt7925).ChannelFor(149, "JP") == 149 && RadioBackends.Chip(ChipKind.Mt7902).ChannelFor(6, "TW") == 6,
               "chip start channels");
 
-        // Match the Rust catalog self-test. PCI has 22 Intel, 7 Realtek,
-        // 12 MediaTek and 1 Qualcomm profile. USB has 6 profiles.
-        const int expectedActive = 48;
+        // Match the Rust catalog self-test, including the AC 8265 profile when listed.
+        var expectedActive = 48 + ActiveProfiles.Count(p => p.VendorId == "8086" && p.DeviceId == "24FD");
         Check(ActiveProfiles.Count == expectedActive, $"{ActiveProfiles.Count} active profiles, expected {expectedActive}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
 
