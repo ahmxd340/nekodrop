@@ -31,6 +31,15 @@
       "familyName": "Wireless-AC 9260 (9000, experimental)",
       "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"],
       "minBarBytes": "0x2000"
+    },
+    {
+      "bus": "pcie",
+      "vendorId": "8086",
+      "deviceId": "24FD",
+      "vendorName": "Intel",
+      "familyName": "Wireless-AC 8265 (8000, experimental)",
+      "vendorProviderPatterns": ["Intel", "Killer", "Rivet Networks"],
+      "minBarBytes": "0x2000"
     }
   ]
 }

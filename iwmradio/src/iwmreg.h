@@ -168,8 +168,66 @@ constexpr uint32_t IWM_RFH_GEN_CFG_RFH_DMA_SNOOP       = 1u << 1;
 constexpr uint32_t IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_64    = 0x00000000u;
 constexpr uint32_t IWM_RFH_GEN_CFG_RB_CHUNK_SIZE_128   = 0x00000010u;
 
-/* The 9260 is a card of its own; the 9560 is a radio behind the chipset (CNVi). */
-constexpr bool iwm_is_discrete(uint16_t pci_device) { return pci_device == 0x2526u; }
+/* The 9260 and 8265 are discrete PCIe cards; the 9560 is a radio behind the chipset (CNVi). */
+constexpr bool iwm_is_8000_series(uint16_t pci_device) { return pci_device == 0x24FDu; }
+constexpr bool iwm_is_discrete(uint16_t pci_device) {
+  return pci_device == 0x2526u || iwm_is_8000_series(pci_device);
+}
+
+/* ---- Legacy single-queue FH RX registers (8000-series / AC 8265, no MQ-RX RFH) ---- */
+constexpr uint32_t IWM_FH_RSCSR_LOWER_BOUND             = 0x1BC0;
+constexpr uint32_t IWM_FH_RSCSR_CHNL0_STTS_WPTR_REG     = IWM_FH_RSCSR_LOWER_BOUND + 0x000;
+constexpr uint32_t IWM_FH_RSCSR_CHNL0_RBDCB_BASE_REG    = IWM_FH_RSCSR_LOWER_BOUND + 0x004;
+constexpr uint32_t IWM_FH_RSCSR_CHNL0_WPTR              = IWM_FH_RSCSR_LOWER_BOUND + 0x008;
+constexpr uint32_t IWM_FH_MEM_RCSR_LOWER_BOUND          = 0x1C00;
+constexpr uint32_t IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG     = IWM_FH_MEM_RCSR_LOWER_BOUND + 0x000;
+constexpr uint32_t IWM_FH_MEM_RCSR_CHNL0_FLUSH_RB_REQ   = IWM_FH_MEM_RCSR_LOWER_BOUND + 0x010;
+constexpr uint32_t IWM_FH_MEM_RSSR_LOWER_BOUND          = 0x1C40;
+constexpr uint32_t IWM_FH_MEM_RSSR_SHARED_CTRL_REG      = IWM_FH_MEM_RSSR_LOWER_BOUND + 0x000;
+constexpr uint32_t IWM_FH_MEM_RSSR_RX_STATUS_REG        = IWM_FH_MEM_RSSR_LOWER_BOUND + 0x004;
+constexpr uint32_t IWM_FH_MEM_RSSR_RX_ENABLE_ERR_IRQ2DRV = IWM_FH_MEM_RSSR_LOWER_BOUND + 0x008;
+constexpr uint32_t IWM_FH_RCSR_CHNL0_RX_IGNORE_RXF_EMPTY = 1u << 2;
+constexpr uint32_t IWM_FH_RCSR_CHNL0_RX_CONFIG_IRQ_DEST_INT_HOST_VAL = 0x00001000u;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_CHNL_EN_ENABLE_VAL          = 0x80000000u;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_REG_VAL_RB_SIZE_4K          = 0x00000000u;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_REG_VAL_MAX_FRAG_SIZE_128   = 0x01000000u;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_REG_VAL_MSG_MODE_FH         = 0x00000000u;
+constexpr uint32_t IWM_FH_RSSR_CHNL0_RX_STATUS_CHNL_IDLE             = 1u << 24;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS              = 20;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_RBDCB_SIZE_256              = 8u << IWM_FH_RCSR_RX_CONFIG_RBDCB_SIZE_POS;
+constexpr uint32_t IWM_RX_SQ_RING_COUNT                              = 256;
+constexpr uint32_t IWM_FH_RCSR_CHNL0_RX_CONFIG_SINGLE_FRAME_MSK      = 0x00000040u;
+constexpr uint32_t IWM_FH_RCSR_CHNL0_RX_CONFIG_NRB_MSK               = 0x0000003Eu;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_REG_POS_RBDC_SIZE           = 20;
+constexpr uint32_t IWM_FH_RCSR_RX_CONFIG_REG_VAL_DMA_CHNL_EN_ENABLE  = 0x80000000u;
+constexpr uint8_t  IWM_REPLY_RX_PHY_CMD                              = 0xC0;
+
+/* Legacy non-MQ RX metadata (8000-series / AC 8265, Linux struct iwl_rx_phy_info) */
+#pragma pack(push, 1)
+struct iwm_rx_phy_info {
+  uint8_t  non_cfg_phy_cnt;
+  uint8_t  cfg_phy_cnt;
+  uint8_t  stat_id;
+  uint8_t  reserved1;
+  uint32_t system_timestamp;
+  uint64_t timestamp;
+  uint32_t beacon_time_stamp;
+  uint16_t phy_flags;
+  uint16_t channel;
+  uint32_t non_cfg_phy[2];
+  uint32_t rate_n_flags;
+  uint32_t byte_count;
+  uint16_t mac_active_msk;
+  uint16_t mac_context_info;
+};
+static_assert(sizeof(iwm_rx_phy_info) == 44);
+
+struct iwm_rx_mpdu_res_start {
+  uint16_t byte_count;
+  uint16_t status;
+};
+static_assert(sizeof(iwm_rx_mpdu_res_start) == 4);
+#pragma pack(pop)
 
 /* ---- Legacy Flow Handler (FH) TX & Firmware Service DMA (BAR0 direct) ---- */
 constexpr uint32_t IWM_FH_MEM_LOWER_BOUND              = 0x1000;

@@ -167,6 +167,12 @@ impl AdapterCapabilities {
         supports_concurrent_wifi: false,
         ..Self::IWM
     };
+    /// Intel 8000-series (Wireless-AC 8265, 8086:24FD): discrete card using legacy
+    /// single-queue FH RX in iwmradio, on-demand only (experimental).
+    pub const IWM_8265: Self = Self {
+        supports_concurrent_wifi: false,
+        ..Self::IWM
+    };
     pub const RTL8852: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
@@ -673,6 +679,18 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             "Wireless-AC 9260 (9000, experimental)",
             ChipKind::Iwm,
             AdapterCapabilities::IWM_9260,
+            INTEL_PROVIDERS,
+            None,
+        ),
+        // Intel 8000-series (Wireless-AC 8265, 8086:24FD, #622/#880):
+        // legacy single-queue FH RX in iwmradio, experimental on-demand.
+        pcie(
+            "8086",
+            "24FD",
+            "Intel",
+            "Wireless-AC 8265 (8000, experimental)",
+            ChipKind::Iwm,
+            AdapterCapabilities::IWM_8265,
             INTEL_PROVIDERS,
             None,
         ),
@@ -1515,6 +1533,11 @@ mod tests {
         assert!(!p.capabilities.supports_concurrent_wifi);
         assert_eq!(effective_mode(NetMode::Concurrent, &p.capabilities), NetMode::OnDemand);
         assert!(match_active(r"PCI\VEN_8086&DEV_25260").is_none());
+        let p8265 =
+            match_active(r"PCI\VEN_8086&DEV_24FD&SUBSYS_00108086&REV_78\4&1").expect("8086:24FD must be active");
+        assert_eq!(p8265.family_name, "Wireless-AC 8265 (8000, experimental)");
+        assert_eq!((p8265.chip, p8265.capabilities.clone()), (ChipKind::Iwm, AdapterCapabilities::IWM_8265));
+        assert!(match_active(r"PCI\VEN_8086&DEV_24FD0").is_none());
     }
 
     #[test]

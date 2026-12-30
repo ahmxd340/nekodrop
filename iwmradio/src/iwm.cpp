@@ -18,6 +18,7 @@ namespace {
 constexpr uint16_t kIntelVendor = 0x8086;
 constexpr uint16_t kDev9560 = 0xA370;
 constexpr uint16_t kDev9260 = 0x2526;
+constexpr uint16_t kDev8265 = 0x24FD;
 constexpr uint64_t kDmaCeiling32Bit = 1ULL << 32;
 constexpr uint64_t kDmaCeiling36Bit = 1ULL << 36;
 constexpr uint32_t kFwChunkMax = 32768; /* 8 contiguous pages (<= 128 KiB FH max) */
@@ -334,8 +335,9 @@ bool IwmDevice::start_hw(std::string &error) {
     error = "apm_init failed";
     return false;
   }
-  /* 9000-series defaults to MSI-X; force legacy MSI/CSR_INT mode for clean MMIO polling. */
-  if (nic_lock()) {
+  /* 9000-series defaults to MSI-X; force legacy MSI/CSR_INT mode for clean MMIO polling.
+   * 8000-series (AC 8265) uses legacy MSI/CSR_INT directly. */
+  if (!iwm_is_8000_series(_proxy.device()) && nic_lock()) {
     write_prph(IWM_UREG_CHICK, IWM_UREG_CHICK_MSI_ENABLE);
     nic_unlock();
   }
@@ -358,11 +360,20 @@ void IwmDevice::stop_device() {
         delay_us(20);
       }
     }
-    /* Disable MQ-RX RFH DMA */
-    write_prph(IWM_RFH_RXF_DMA_CFG, 0);
-    for (int i = 0; i < 1000; i++) {
-      if (read_prph(IWM_RFH_GEN_STATUS) & IWM_RXF_DMA_IDLE) break;
-      delay_us(10);
+    if (iwm_is_8000_series(_proxy.device())) {
+      /* Disable legacy single-queue FH RX DMA (8000-series / AC 8265) */
+      wr(IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG, 0);
+      for (int i = 0; i < 1000; i++) {
+        if (rd(IWM_FH_MEM_RSSR_RX_STATUS_REG) & IWM_FH_RSSR_CHNL0_RX_STATUS_CHNL_IDLE) break;
+        delay_us(10);
+      }
+    } else {
+      /* Disable MQ-RX RFH DMA */
+      write_prph(IWM_RFH_RXF_DMA_CFG, 0);
+      for (int i = 0; i < 1000; i++) {
+        if (read_prph(IWM_RFH_GEN_STATUS) & IWM_RXF_DMA_IDLE) break;
+        delay_us(10);
+      }
     }
     nic_unlock();
   }
@@ -410,7 +421,49 @@ void IwmDevice::nic_config() {
   wr(IWM_CSR_HW_IF_CONFIG_REG, val);
 }
 
+bool IwmDevice::nic_rx_sq_init() {
+  _rx_ring_count = IWM_RX_SQ_RING_COUNT;
+  _has_last_phy_info = false;
+  reset_rx_ring();
+
+  /* Populate 256 legacy 32-bit RB descriptors (physical address >> 8) */
+  auto *free_descs = reinterpret_cast<uint32_t *>(_rx_free.va);
+  for (unsigned i = 0; i < IWM_RX_SQ_RING_COUNT; i++) {
+    free_descs[i] = htole32(static_cast<uint32_t>(_rx_bufs[i].pa >> 8));
+  }
+  MemoryBarrier();
+
+  if (!nic_lock()) return false;
+
+  wr(IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG, 0);
+  wr(IWM_FH_MEM_RCSR_CHNL0_FLUSH_RB_REQ, 0);
+  wr(IWM_FH_MEM_RSSR_SHARED_CTRL_REG, 0);
+  wr(IWM_FH_MEM_RSSR_RX_STATUS_REG, 0);
+  wr(IWM_FH_MEM_RSSR_RX_ENABLE_ERR_IRQ2DRV, 0x01000000u);
+
+  wr(IWM_FH_RSCSR_CHNL0_RBDCB_BASE_REG, static_cast<uint32_t>(_rx_free.pa >> 8));
+  wr(IWM_FH_RSCSR_CHNL0_STTS_WPTR_REG, static_cast<uint32_t>(_rx_stat.pa >> 4));
+  wr(IWM_FH_RSCSR_CHNL0_WPTR, 0);
+
+  const uint32_t cfg =
+      IWM_FH_RCSR_RX_CONFIG_CHNL_EN_ENABLE_VAL |
+      IWM_FH_RCSR_CHNL0_RX_IGNORE_RXF_EMPTY |
+      IWM_FH_RCSR_CHNL0_RX_CONFIG_IRQ_DEST_INT_HOST_VAL |
+      IWM_FH_RCSR_RX_CONFIG_REG_VAL_RB_SIZE_4K |
+      IWM_FH_RCSR_RX_CONFIG_REG_VAL_MAX_FRAG_SIZE_128 |
+      IWM_FH_RCSR_RX_CONFIG_RBDCB_SIZE_256;
+  wr(IWM_FH_MEM_RCSR_CHNL0_CONFIG_REG, cfg);
+
+  nic_unlock();
+
+  wr8(IWM_CSR_INT_COALESCING, IWM_HOST_INT_TIMEOUT_DEF);
+  _last_rx_doorbell = (IWM_RX_SQ_RING_COUNT - 1) & ~7u;
+  wr(IWM_FH_RSCSR_CHNL0_WPTR, _last_rx_doorbell);
+  return true;
+}
+
 bool IwmDevice::nic_rx_mq_init() {
+  _rx_ring_count = IWM_RX_MQ_RING_COUNT;
   reset_rx_ring();
 
   /* Populate all 512 free descriptor entries with 64-bit physical addresses */
@@ -488,7 +541,11 @@ bool IwmDevice::nic_tx_init() {
 bool IwmDevice::nic_init() {
   if (!apm_init()) return false;
   nic_config();
-  if (!nic_rx_mq_init()) return false;
+  if (iwm_is_8000_series(_proxy.device())) {
+    if (!nic_rx_sq_init()) return false;
+  } else {
+    if (!nic_rx_mq_init()) return false;
+  }
   if (!nic_tx_init()) return false;
   setb(IWM_CSR_MAC_SHADOW_REG_CTRL, 0x800FFFFFu);
   return true;
@@ -1117,19 +1174,20 @@ int IwmDevice::poll_once(const RxFn *on_rx) {
   if (!stat) return 0;
 
   MemoryBarrier();
-  const unsigned hw = static_cast<unsigned>(le16toh(stat->closed_rb_num) & 0x0FFFu) & (IWM_RX_MQ_RING_COUNT - 1);
+  const unsigned mask = _rx_ring_count - 1;
+  const unsigned hw = static_cast<unsigned>(le16toh(stat->closed_rb_num) & 0x0FFFu) & mask;
   int processed = 0;
   while (_rx_cur != hw) {
     handle_rx_slot(_rx_cur, on_rx);
-    _rx_cur = (_rx_cur + 1) & (IWM_RX_MQ_RING_COUNT - 1);
+    _rx_cur = (_rx_cur + 1) & mask;
     processed++;
     _rb_n++;
   }
   if (processed > 0) {
-    const unsigned w = ((_rx_cur == 0) ? (IWM_RX_MQ_RING_COUNT - 1) : (_rx_cur - 1)) & ~7u;
+    const unsigned w = ((_rx_cur == 0) ? mask : (_rx_cur - 1)) & ~7u;
     if (w != _last_rx_doorbell) {
       _last_rx_doorbell = w;
-      wr(IWM_RFH_Q0_FRBDCB_WIDX_TRG, w);
+      wr(iwm_is_8000_series(_proxy.device()) ? IWM_FH_RSCSR_CHNL0_WPTR : IWM_RFH_Q0_FRBDCB_WIDX_TRG, w);
     }
   }
   return processed;
@@ -1202,8 +1260,14 @@ void IwmDevice::handle_rx_slot(unsigned slot, const RxFn *on_rx) {
       }
     } else if (code == IWM_INIT_COMPLETE_NOTIF) {
       _init_complete = true;
+    } else if (code == IWM_REPLY_RX_PHY_CMD) {
+      if (pay_len >= sizeof(iwm_rx_phy_info)) {
+        std::memcpy(&_last_phy_info, pay, sizeof(iwm_rx_phy_info));
+        _has_last_phy_info = true;
+      }
     } else if (code == IWM_REPLY_RX_MPDU_CMD) {
-      handle_rx_mpdu(pay, pay_len, on_rx);
+      if (iwm_is_8000_series(_proxy.device())) handle_rx_mpdu_legacy(pay, pay_len, on_rx);
+      else handle_rx_mpdu(pay, pay_len, on_rx);
     } else if (code == IWM_FRAME_RELEASE) {
       if (pay_len >= sizeof(iwm_frame_release)) {
         const auto *r = reinterpret_cast<const iwm_frame_release *>(pay);
@@ -1593,6 +1657,83 @@ void IwmDevice::handle_rx_mpdu(const uint8_t *payload, size_t payload_len, const
     (*on_rx)(f);
   }
   _active_rx_cb = prev;
+}
+
+void IwmDevice::handle_rx_mpdu_legacy(const uint8_t *payload, size_t payload_len, const RxFn *on_rx) {
+  if (payload_len < sizeof(iwm_rx_mpdu_res_start) + sizeof(uint32_t)) return;
+  const auto *hdr = reinterpret_cast<const iwm_rx_mpdu_res_start *>(payload);
+  const uint16_t mpdu_len = le16toh(hdr->byte_count);
+  const size_t total_need = sizeof(iwm_rx_mpdu_res_start) + mpdu_len + sizeof(uint32_t);
+  if (mpdu_len < 10 || total_need > payload_len) return;
+
+  uint32_t rx_pkt_status = 0;
+  std::memcpy(&rx_pkt_status, payload + sizeof(iwm_rx_mpdu_res_start) + mpdu_len, sizeof(uint32_t));
+  rx_pkt_status = le32toh(rx_pkt_status);
+  const uint16_t st = static_cast<uint16_t>(rx_pkt_status & 0xFFFFu);
+  if ((st & IWM_RX_MPDU_RES_STATUS_CRC_OK) == 0 || (st & IWM_RX_MPDU_RES_STATUS_OVERRUN_OK) == 0) {
+    return;
+  }
+
+  const uint8_t *frame_ptr = payload + sizeof(iwm_rx_mpdu_res_start);
+  const size_t frame_len = awdl::strip_valid_fcs(frame_ptr, mpdu_len);
+
+  int rssi = -100;
+  uint8_t ch = _channel;
+  uint32_t rate_n_flags = 0;
+  uint64_t tsf = 0;
+  if (_has_last_phy_info) {
+    const uint32_t energy = le32toh(_last_phy_info.non_cfg_phy[0]);
+    const int ea = -int(energy & 0xFFu);
+    const int eb = -int((energy >> 8) & 0xFFu);
+    if ((energy & 0xFFu) && ((energy >> 8) & 0xFFu)) rssi = std::max(ea, eb);
+    else if (energy & 0xFFu) rssi = ea;
+    else if ((energy >> 8) & 0xFFu) rssi = eb;
+    const uint16_t phy_ch = le16toh(_last_phy_info.channel);
+    if (phy_ch > 0 && phy_ch <= 200) ch = static_cast<uint8_t>(phy_ch);
+    rate_n_flags = le32toh(_last_phy_info.rate_n_flags);
+    tsf = le64toh(_last_phy_info.timestamp);
+  }
+
+  if (frame_len >= 16) {
+    auto &rt = _rx_trace[_rx_trace_pos % _rx_trace.size()];
+    rt.len = static_cast<uint16_t>(frame_len);
+    rt.fc0 = frame_ptr[0];
+    rt.fc1 = frame_ptr[1];
+    rt.ch = ch;
+    rt.rate_n_flags = rate_n_flags;
+    std::memcpy(rt.da, frame_ptr + 4, 6);
+    std::memcpy(rt.sa, frame_ptr + 10, 6);
+    rt.valid = true;
+    _rx_trace_pos++;
+  }
+
+  RxFrame rf{};
+  rf.data = frame_ptr;
+  rf.len = frame_len;
+  rf.dbm = static_cast<int8_t>(std::clamp(rssi, -120, -10));
+  rf.channel = ch;
+  rf.rate_n_flags = rate_n_flags;
+  rf.status = st;
+
+  if (!on_rx || !(*on_rx)) {
+    if (_mac_added && _deferred_rx.size() < _rx_ring_count) {
+      DeferredRx d{};
+      d.bytes.assign(frame_ptr, frame_ptr + frame_len);
+      d.meta = rf;
+      _deferred_rx.push_back(std::move(d));
+    }
+    return;
+  }
+
+  IwmRxFrame f;
+  f.data = frame_ptr;
+  f.len = frame_len;
+  f.channel = rf.channel;
+  f.rssi_dbm = rf.dbm;
+  f.rate_n_flags = rf.rate_n_flags;
+  f.tsf = tsf;
+  f.status = rf.status;
+  (*on_rx)(f);
 }
 
 /* ---- NVM, PHY_DB, and MVM Initialization Commands ---- */
@@ -2098,7 +2239,8 @@ bool IwmDevice::start(std::string &error) {
   for (int attempt = 0; attempt < 8; attempt++) {
     std::string open_err;
     if (_proxy.open(open_err, kIntelVendor, kDev9560) ||
-        _proxy.open(open_err, kIntelVendor, kDev9260)) {
+        _proxy.open(open_err, kIntelVendor, kDev9260) ||
+        _proxy.open(open_err, kIntelVendor, kDev8265)) {
       _hw_rev_raw = rd(IWM_CSR_HW_REV);
       if (_hw_rev_raw != 0xFFFFFFFFu && _hw_rev_raw != 0u) {
         opened = true;
@@ -2113,7 +2255,9 @@ bool IwmDevice::start(std::string &error) {
   if (!opened) return false;
 
   /* Load the card's own firmware before the first register write. */
-  const std::string &fw_path = iwm_is_discrete(_proxy.device()) ? _opt.fw_path_9260 : _opt.fw_path;
+  const std::string &fw_path = iwm_is_8000_series(_proxy.device())
+                                   ? _opt.fw_path_8265
+                                   : (iwm_is_discrete(_proxy.device()) ? _opt.fw_path_9260 : _opt.fw_path);
   if (!iwm_load_firmware_file(fw_path, _fw, error)) {
     _proxy.close();
     return false;

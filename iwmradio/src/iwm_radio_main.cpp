@@ -164,6 +164,29 @@ std::filesystem::path exe_dir() {
   return std::filesystem::path(p).parent_path();
 }
 
+std::string resolve_firmware_path_8265(const std::string &explicit_dir) {
+  const char *const kNames[] = {
+      "iwlwifi-8265-36.ucode",
+      "iwlwifi-8265-34.ucode",
+      "iwm-8265-36",
+  };
+  std::vector<std::filesystem::path> cands;
+  if (!explicit_dir.empty()) {
+    const std::filesystem::path p(explicit_dir);
+    for (const char *name : kNames) cands.push_back(p / name);
+    cands.push_back(p);
+  }
+  const auto ed = exe_dir();
+  for (const char *name : kNames) cands.push_back(ed / "firmware" / name);
+  for (const char *name : kNames) cands.push_back(ed / name);
+  cands.push_back(ed / ".." / ".." / "third_party" / "linux-firmware-iwm8000" / kNames[0]);
+  std::error_code ec;
+  for (const auto &c : cands) {
+    if (std::filesystem::is_regular_file(c, ec)) return c.string();
+  }
+  return cands.front().string();
+}
+
 std::string resolve_firmware_path(const std::string &explicit_dir, bool discrete = false) {
   const char *const kNames[] = {
       discrete ? "iwlwifi-9260-th-b0-jf-b0-46.ucode" : "iwlwifi-9000-pu-b0-jf-b0-46.ucode",
@@ -417,6 +440,7 @@ int main(int argc, char **argv) {
   IwmOptions opt;
   opt.fw_path = resolve_firmware_path(fw_dir);
   opt.fw_path_9260 = resolve_firmware_path(fw_dir, true);
+  opt.fw_path_8265 = resolve_firmware_path_8265(fw_dir);
   opt.bt_coex = bt_coex;
   opt.edca_txop_us = edca_txop_us;
   opt.verbose = false;

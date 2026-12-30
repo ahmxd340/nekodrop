@@ -190,6 +190,10 @@ public static class CardCatalog
         // The same generation as a PCIe card (#777): own firmware, same backend.
         new AdapterProfile("8086", "2526", "Intel", "Wireless-AC 9260 (9000, experimental)", ChipKind.Iwm, Iwm9260Caps,
             ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true),
+        // Intel 8000-series (Wireless-AC 8265, 8086:24FD, #622/#880):
+        // legacy single-queue FH RX in iwmradio, experimental on-demand.
+        new AdapterProfile("8086", "24FD", "Intel", "Wireless-AC 8265 (8000, experimental)", ChipKind.Iwm, Iwm9260Caps,
+            ProxyInf, ProxyService, ProxyProvider, IntelProviders, Active: true),
         // Built-in on-demand backend (winawdl's devourer, nekodrop-radio-rtl.exe):
         // monitor and inject only (no station, so Concurrent runs OnDemand), and
         // its registers sit in a 1 MiB BAR (>= 64 KiB).
@@ -1473,6 +1477,8 @@ public static class CardCatalog
         // Built-in Intel 9560 (8086:A370, 9000-series): experimental, with concurrent Wi-Fi.
         Check(MatchActive(@"PCI\VEN_8086&DEV_2526&SUBSYS_40108086&REV_29\4&1") is { Active: true, Chip: ChipKind.Iwm, FamilyName: "Wireless-AC 9260 (9000, experimental)" },
               "8086:2526 active profile");
+        Check(MatchActive(@"PCI\VEN_8086&DEV_24FD&SUBSYS_00108086&REV_78\4&1") is { Active: true, Chip: ChipKind.Iwm, FamilyName: "Wireless-AC 8265 (8000, experimental)" },
+              "8086:24FD active profile");
         const string iwmId = @"PCI\VEN_8086&DEV_A370&SUBSYS_00348086&REV_10\3&11583659&0&A3";
         var iwm = MatchActive(iwmId);
         Check(iwm is { Active: true, Chip: ChipKind.Iwm, VendorName: "Intel", FamilyName: "Wireless-AC 9560 (9000, experimental)" },
